@@ -118,3 +118,18 @@ test("play reads tracks through a discarded edit", async () => {
   assert.ok(calls.some((c) => c.startsWith("DELETE") && c.endsWith("/edits/e1")));
   assert.ok(!calls.some((c) => c.includes(":commit")));
 });
+
+test("app store falls back to individual key JWT on 401", async () => {
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const fetch = fakeFetch([
+    [/.*/, (_u, init) => {
+      const auth = String((init?.headers as Record<string, string>).Authorization).replace("Bearer ", "");
+      const payload = JSON.parse(Buffer.from(auth.split(".")[1], "base64url").toString());
+      if (payload.sub !== "user") return [401, { errors: [] }];
+      return { data: [{ id: "123", attributes: { name: "CrowdPop" } }] };
+    }],
+  ]);
+  const result = await loadAppStore(app, { issuerId: "wrong-issuer", keyId: "INDIV12345", privateKey: pem }, fetch);
+  assert.equal(result.connection.state, "connected", result.connection.detail);
+});

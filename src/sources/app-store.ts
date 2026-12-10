@@ -24,16 +24,19 @@ export function ascEnv(env: NodeJS.ProcessEnv = process.env): AscEnv {
   };
 }
 
+type KeyKind = "team" | "individual";
 let cachedToken: { key: string; token: string; exp: number } | null = null;
+/** Remembers which JWT shape Apple accepted for a key id. */
+const keyKinds = new Map<string, KeyKind>();
 
-function ascToken(env: Required<AscEnv>): string {
+function ascToken(env: Required<AscEnv>, kind: KeyKind): string {
   const now = Math.floor(Date.now() / 1000);
-  const cacheKey = `${env.issuerId}:${env.keyId}`;
+  const cacheKey = `${kind}:${env.issuerId}:${env.keyId}`;
   if (cachedToken && cachedToken.key === cacheKey && cachedToken.exp - 60 > now) return cachedToken.token;
   const exp = now + 15 * 60;
-  const token = signJwt({ iss: env.issuerId, iat: now, exp, aud: "appstoreconnect-v1" }, normalizeSecret(env.privateKey), "ES256", {
-    kid: env.keyId,
-  });
+  // Team keys carry the issuer id. Individual keys use sub "user" and no issuer.
+  const payload = kind === "team" ? { iss: env.issuerId, iat: now, exp, aud: "appstoreconnect-v1" } : { sub: "user", iat: now, exp, aud: "appstoreconnect-v1" };
+  const token = signJwt(payload, normalizeSecret(env.privateKey), "ES256", { kid: env.keyId });
   cachedToken = { key: cacheKey, token, exp };
   return token;
 }
@@ -45,28 +48,52 @@ export async function loadAppStore(app: AppConfig, env: AscEnv = ascEnv(), fetch
   if (!app.ios) {
     return { connection: { state: "not_configured", detail: "No ios.bundleId in the app config." }, ...empty };
   }
-  if (!env.issuerId || !env.keyId || !env.privateKey) {
+  if (!env.keyId || !env.privateKey) {
     return {
       connection: {
         state: "not_connected",
-        detail: "Set APP_STORE_CONNECT_ISSUER_ID, APP_STORE_CONNECT_KEY_ID and APP_STORE_CONNECT_PRIVATE_KEY.",
+        detail: "Set APP_STORE_CONNECT_KEY_ID and APP_STORE_CONNECT_PRIVATE_KEY, plus APP_STORE_CONNECT_ISSUER_ID for a team key.",
       },
       ...empty,
     };
   }
 
+  const keyEnv = { issuerId: env.issuerId ?? "", keyId: env.keyId, privateKey: env.privateKey };
+  let kind: KeyKind = keyKinds.get(env.keyId) ?? (env.issuerId ? "team" : "individual");
   let token: string;
   try {
-    token = ascToken(env as Required<AscEnv>);
+    token = ascToken(keyEnv, kind);
   } catch {
     return { connection: { state: "error", detail: "APP_STORE_CONNECT_PRIVATE_KEY is not a usable .p8 key." }, ...empty };
   }
 
+  const fetchAuthed = (path: string) =>
+    requestJson(fetchImpl, `${API}${path}`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
+
   const get = async (path: string): Promise<JsonApi> => {
-    const result = await requestJson(fetchImpl, `${API}${path}`, {
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-    });
-    if (result.status === 401) throw new Error("App Store Connect rejected the API key (401). Check issuer id, key id and key.");
+    let result = await fetchAuthed(path);
+    if (result.status === 401 && !keyKinds.has(env.keyId!)) {
+      // Try the other key shape once: the key may be an individual key, or a team key with no issuer set.
+      const other: KeyKind = kind === "team" ? "individual" : "team";
+      if (other === "individual" || env.issuerId) {
+        const retryToken = ascToken(keyEnv, other);
+        const retry = await requestJson(fetchImpl, `${API}${path}`, {
+          headers: { Authorization: `Bearer ${retryToken}`, Accept: "application/json" },
+        });
+        if (retry.status !== 401) {
+          kind = other;
+          token = retryToken;
+          result = retry;
+        }
+      }
+    }
+    if (result.status === 401) {
+      throw new Error(
+        `App Store Connect rejected key ${env.keyId} (401). Check the key is active under Users and Access > Integrations, ` +
+          `that the issuer ID is from the same team, and that the .p8 belongs to this key.`,
+      );
+    }
+    keyKinds.set(env.keyId!, kind);
     if (result.status === 403) throw new Error("The App Store Connect key lacks access (403). Use an App Manager or Developer key.");
     if (result.status >= 400) throw new Error(`App Store Connect returned ${result.status} for ${path.split("?")[0]}.`);
     const body = asRecord(result.body);
