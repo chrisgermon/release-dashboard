@@ -255,10 +255,30 @@ jobs:
             --jq '.jobs[] | select(.conclusion == "failure") | [.id, .name, ([.steps[]? | select(.conclusion == "failure") | .name] | join(", "))] | @tsv' \
           | while IFS=$'\t' read -r id job steps; do
               file=".autofix/logs/job-$id.log"
-              gh api "repos/$REPO/actions/jobs/$id/logs" 2>/dev/null \
-                | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g; s/^[0-9T:.-]+Z //' > "$file" || true
-              echo "- $job (failed step: ${steps:-unknown}), full log: $file, last lines below" >> .autofix/failure.md
-              { echo '```'; tail -n 250 "$file"; echo '```'; } >> .autofix/failure.md
+              raw=".autofix/logs/job-$id.raw"
+              # The logs endpoint redirects to blob storage and is not always
+              # ready the moment a run ends: try twice, then gh run view.
+              for _ in 1 2; do
+                gh api "repos/$REPO/actions/jobs/$id/logs" < /dev/null > "$raw" 2>>.autofix/logs/errors.txt || true
+                [ -s "$raw" ] && break
+                sleep 20
+              done
+              [ -s "$raw" ] || gh run view "$RUN_ID" --repo "$REPO" --job "$id" --log < /dev/null > "$raw" 2>>.autofix/logs/errors.txt || true
+              sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g; s/^\xef\xbb\xbf//; s/^[0-9T:.-]+Z //' "$raw" > "$file"
+              rm -f "$raw"
+              if [ ! -s "$file" ]; then
+                echo "::warning::Could not download the log of job $id ($job): $(tail -n 2 .autofix/logs/errors.txt 2>/dev/null | tr '\n' ' ')"
+              fi
+              echo "- $job (failed step: ${steps:-unknown}), full log: $file" >> .autofix/failure.md
+              # The error is usually well before the end (post-job cleanup
+              # follows it), so show the lines leading up to the first
+              # ##[error], then the tail.
+              first=$(grep -n -m1 '##\[error\]' "$file" | cut -d: -f1 || true)
+              if [ -n "$first" ]; then
+                { echo; echo "Lines before the first error:"; echo '```'
+                  sed -n "$(( first > 150 ? first - 150 : 1 )),$(( first + 10 ))p" "$file"; echo '```'; } >> .autofix/failure.md
+              fi
+              { echo; echo "Last lines:"; echo '```'; tail -n 80 "$file"; echo '```'; } >> .autofix/failure.md
             done
           # Raw xcodebuild logs, when the release uploaded them.
           gh run download "$RUN_ID" --repo "$REPO" -n gym-logs -D .autofix/artifacts/gym-logs 2>/dev/null || true
@@ -266,7 +286,12 @@ jobs:
             echo -e "\n## Earlier attempt on this branch\n" >> .autofix/failure.md
             gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .body >> .autofix/failure.md
           fi
-          wc -c .autofix/failure.md
+          wc -c .autofix/failure.md .autofix/logs/*.log 2>/dev/null || true
+          # No evidence at all means the agent can only guess: stop here.
+          if ! find .autofix/logs -name '*.log' -size +0 | grep -q .; then
+            echo "::error::None of the failed job logs could be downloaded, so the agent was not run."
+            exit 1
+          fi
 
       # With OPENROUTER_API_KEY, Claude Code talks to OpenRouter's Anthropic-
       # compatible API (https://openrouter.ai/docs/guides/coding-agents/claude-code-integration).
