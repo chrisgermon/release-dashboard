@@ -10,10 +10,13 @@ export type Sources = {
 };
 
 /** getEnv is read on every call so keys saved in Settings apply without a restart. */
-export function liveSources(getEnv: () => NodeJS.ProcessEnv = () => process.env): Sources {
+export function liveSources(
+  getEnv: () => NodeJS.ProcessEnv = () => process.env,
+  ascKeyFor?: (teamId: string | undefined) => ReturnType<typeof ascEnv>,
+): Sources {
   return {
     github: (app) => loadGithub(app, getEnv().GITHUB_TOKEN?.trim() || undefined),
-    appStore: (app) => loadAppStore(app, ascEnv(getEnv())),
+    appStore: (app) => loadAppStore(app, ascKeyFor ? ascKeyFor(app.ios?.teamId) : ascEnv(getEnv())),
     play: (app) => loadPlay(app, getEnv().GOOGLE_PLAY_SERVICE_ACCOUNT_JSON?.trim() || undefined),
   };
 }

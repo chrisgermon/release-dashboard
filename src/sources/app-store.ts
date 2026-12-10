@@ -25,19 +25,20 @@ export function ascEnv(env: NodeJS.ProcessEnv = process.env): AscEnv {
 }
 
 type KeyKind = "team" | "individual";
-let cachedToken: { key: string; token: string; exp: number } | null = null;
+const tokenCache = new Map<string, { token: string; exp: number }>();
 /** Remembers which JWT shape Apple accepted for a key id. */
 const keyKinds = new Map<string, KeyKind>();
 
 function ascToken(env: Required<AscEnv>, kind: KeyKind): string {
   const now = Math.floor(Date.now() / 1000);
   const cacheKey = `${kind}:${env.issuerId}:${env.keyId}`;
-  if (cachedToken && cachedToken.key === cacheKey && cachedToken.exp - 60 > now) return cachedToken.token;
+  const hit = tokenCache.get(cacheKey);
+  if (hit && hit.exp - 60 > now) return hit.token;
   const exp = now + 15 * 60;
   // Team keys carry the issuer id. Individual keys use sub "user" and no issuer.
   const payload = kind === "team" ? { iss: env.issuerId, iat: now, exp, aud: "appstoreconnect-v1" } : { sub: "user", iat: now, exp, aud: "appstoreconnect-v1" };
   const token = signJwt(payload, normalizeSecret(env.privateKey), "ES256", { kid: env.keyId });
-  cachedToken = { key: cacheKey, token, exp };
+  tokenCache.set(cacheKey, { token, exp });
   return token;
 }
 

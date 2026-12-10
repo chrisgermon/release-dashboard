@@ -9,8 +9,26 @@
         ".github/workflows/ios-release.yml",
         ".github/workflows/android-release.yml"
       ],
-      "ios": { "bundleId": "com.crowdpop.app", "teamId": "BZ32Y7SLXF" },
-      "android": { "packageName": "com.crowdpop.app" }
+      "ios": {
+        "bundleId": "com.crowdpop.app",
+        "teamId": "BZ32Y7SLXF"
+      },
+      "android": {
+        "packageName": "com.crowdpop.app"
+      }
+    },
+    {
+      "id": "vrg-hub",
+      "name": "VRG Hub",
+      "stack": "capacitor",
+      "repository": "chrisgermon/vrg-hub",
+      "workflowPaths": [
+        ".github/workflows/ios-testflight.yml"
+      ],
+      "ios": {
+        "bundleId": "com.visionradiology.crowdhub",
+        "teamId": "KVVVFZAQH7"
+      }
     }
   ]
 }

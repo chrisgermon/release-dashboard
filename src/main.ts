@@ -18,7 +18,7 @@ try {
 const fileApps = await loadApps(process.env.APPS_CONFIG);
 const store = new SettingsStore(process.env.DATA_DIR?.trim() || "data", fileApps);
 await store.load();
-const sources = liveSources(() => store.mergedEnv());
+const sources = liveSources(() => store.mergedEnv(), (teamId) => store.ascKeyFor(teamId));
 const ttl = Number(process.env.CACHE_TTL_SECONDS ?? 120);
 const load = cachedLoader((app) => buildSnapshot(app, sources), (Number.isFinite(ttl) && ttl >= 0 ? ttl : 120) * 1000);
 

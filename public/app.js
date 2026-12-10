@@ -228,9 +228,9 @@ function renderApp(id) {
 
 const SECRET_INFO = {
   GITHUB_TOKEN: { label: "GitHub token", help: "Fine-grained PAT with Actions: Read on each app repo.", multiline: false },
-  APP_STORE_CONNECT_ISSUER_ID: { label: "App Store Connect issuer ID", help: "Users and Access > Integrations > App Store Connect API.", multiline: false },
-  APP_STORE_CONNECT_KEY_ID: { label: "App Store Connect key ID", help: "The 10 character key id.", multiline: false },
-  APP_STORE_CONNECT_PRIVATE_KEY: { label: "App Store Connect .p8 key", help: "Paste the whole AuthKey_XXXX.p8 file.", multiline: true },
+  APP_STORE_CONNECT_ISSUER_ID: { label: "Default App Store Connect issuer ID", help: "Users and Access > Integrations > App Store Connect API.", multiline: false },
+  APP_STORE_CONNECT_KEY_ID: { label: "Default App Store Connect key ID", help: "The 10 character key id.", multiline: false },
+  APP_STORE_CONNECT_PRIVATE_KEY: { label: "Default App Store Connect .p8 key", help: "Paste the whole AuthKey_XXXX.p8 file.", multiline: true },
   GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: { label: "Google Play service account JSON", help: "Paste the whole JSON key. Invite its email in Play Console > Users and permissions.", multiline: true },
 };
 const SOURCE_LABEL = { settings: "saved here", env: "from Coolify env" };
@@ -358,7 +358,7 @@ function renderSecretsPanel() {
         : h("input", { type: s.key.endsWith("_ID") ? "text" : "password", placeholder: s.set ? "Enter a new value to replace" : "Not set", autocomplete: "off", spellcheck: "false" });
       const save = async () => {
         if (!field.value.trim()) return flash(panel, `Enter a value for ${info.label}.`, "bad");
-        try { await afterSettingsChange(await sendJson("PUT", "/api/settings/secrets", { [s.key]: field.value })); flash(view.querySelectorAll(".panel")[1], `Saved ${info.label}.`); }
+        try { await afterSettingsChange(await sendJson("PUT", "/api/settings/secrets", { [s.key]: field.value })); flash(view.querySelectorAll(".panel")[2], `Saved ${info.label}.`); }
         catch (e) { flash(panel, e.message, "bad"); }
       };
       const clear = async () => {
@@ -375,6 +375,41 @@ function renderSecretsPanel() {
         h("div", { class: "form-actions" },
           h("button", { type: "button", class: "primary", onclick: save }, "Save"),
           s.source === "settings" ? h("button", { type: "button", onclick: clear }, s.set ? "Remove saved value" : "Clear") : null),
+      );
+    })),
+  );
+  return panel;
+}
+
+function renderAscTeamsPanel() {
+  const panel = section("App Store Connect key per Apple team",
+    h("p", { class: "muted" }, "Each Apple team needs a key from its own App Store Connect account. A team without its own key uses the default key under API keys."),
+    settingsState.ascKeys.length === 0 ? empty("No iOS apps yet.") : null,
+    h("div", { class: "secrets" }, settingsState.ascKeys.map((t) => {
+      const issuer = h("input", { type: "text", placeholder: t.source === "team" && t.issuerId ? t.issuerId : "Issuer ID (UUID)", autocomplete: "off", spellcheck: "false" });
+      const keyId = h("input", { type: "text", placeholder: t.source === "team" ? t.keyId : "Key ID", autocomplete: "off", spellcheck: "false" });
+      const p8 = h("textarea", { rows: 4, placeholder: t.source === "team" ? "Paste a new .p8 to replace" : "Paste the whole AuthKey_XXXX.p8", spellcheck: "false", autocomplete: "off" });
+      const save = async () => {
+        if (t.source !== "team" && (!keyId.value.trim() || !p8.value.trim())) return flash(panel, `Enter the key ID and .p8 for team ${t.teamId}.`, "bad");
+        try {
+          await afterSettingsChange(await sendJson("PUT", "/api/settings/asc-keys", { teamId: t.teamId, issuerId: issuer.value, keyId: keyId.value, privateKey: p8.value }));
+          flash(view.querySelectorAll(".panel")[1], `Saved the key for team ${t.teamId}.`);
+        } catch (e) { flash(panel, e.message, "bad"); }
+      };
+      const clear = async () => {
+        try { await afterSettingsChange(await sendJson("PUT", "/api/settings/asc-keys", { teamId: t.teamId, clear: true })); }
+        catch (e) { flash(panel, e.message, "bad"); }
+      };
+      return h("div", { class: "secret" },
+        h("div", { class: "secret-head" },
+          h("strong", {}, `Team ${t.teamId}`), " ",
+          t.source === "team" ? pill(`own key · ${t.keyId}`, "good") : t.source === "default" ? pill(`using default key · ${t.keyId}`, "neutral") : pill("no key", "warn")),
+        h("div", { class: "muted small" }, t.apps.length ? `Apps: ${t.apps.join(", ")}` : "No apps on this team"),
+        h("div", { class: "form-grid" }, issuer, keyId),
+        p8,
+        h("div", { class: "form-actions" },
+          h("button", { type: "button", class: "primary", onclick: save }, t.source === "team" ? "Update" : "Save team key"),
+          t.source === "team" ? h("button", { type: "button", onclick: clear }, "Remove team key") : null),
       );
     })),
   );
@@ -405,7 +440,7 @@ async function renderSettings() {
   view.replaceChildren(
     h("section", { class: "intro" }, h("a", { href: "#/", class: "back" }, "← All apps"), h("h1", {}, "Settings"),
       h("p", { class: "muted" }, "Apps on the dashboard and the API keys used to read GitHub, App Store Connect and Google Play.")),
-    renderAppsPanel(), renderSecretsPanel(), renderConnectionsPanel());
+    renderAppsPanel(), renderAscTeamsPanel(), renderSecretsPanel(), renderConnectionsPanel());
 }
 
 /* ---------- routing ---------- */
