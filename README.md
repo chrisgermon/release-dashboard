@@ -38,9 +38,11 @@ The same App Store Connect key and Play service account used by fastlane (`app_s
 
 ## Auto-fix for failed releases
 
-[`templates/release-autofix.yml`](templates/release-autofix.yml) is a GitHub Actions workflow for an app repo. When a release workflow fails on the default branch it gives the failed job logs to a coding agent (Claude Code, `anthropics/claude-code-action`), which either opens a fix PR, opens a "needs a person" issue with exact steps (portal, secrets, CI changes), or re-runs a transient failure once. Merging a fix PR dispatches the release again.
+[`.github/workflows/release-autofix.yml`](.github/workflows/release-autofix.yml) is a shared, reusable GitHub Actions workflow for every app. When an app's release workflow fails on its default branch, the failed job logs go to a coding agent (Claude Code, `anthropics/claude-code-action`, directly or through OpenRouter), which either opens a fix PR, opens a "needs a person" issue with exact steps (portal, secrets, CI changes), or re-runs a transient failure once. Merging a fix PR dispatches the release again.
 
-Guardrails: the agent only edits files (the workflow commits and pushes to an `autofix/*` branch), changes under `.github/`, signing material and secrets are thrown away, nothing merges automatically, at most 3 attempts per release workflow per 24 hours, and none while an earlier fix PR or issue is open. The header of the template lists the setup (an `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY` secret is the only requirement) and what to change per app.
+To add an app: copy [`templates/release-autofix.yml`](templates/release-autofix.yml) (a ~15 line caller) into the app repo as `.github/workflows/release-autofix.yml`, set its release workflow names and paths, and add an `OPENROUTER_API_KEY` (or `ANTHROPIC_API_KEY`) Actions secret to that repo. Optionally add `.github/release-autofix.md` with failures the app has hit before ([example](templates/release-autofix.playbook.example.md)). Changes to the shared workflow reach every app on its next run.
+
+Guardrails: the agent only edits files (the workflow commits and pushes to an `autofix/*` branch), changes under `.github/`, signing material and secrets are thrown away, nothing merges automatically, at most 3 attempts per release workflow per 24 hours, and none while an earlier fix PR or issue is open. The header of the shared workflow lists every setting.
 
 The dashboard shows an **Auto-fix** panel per app: every PR and issue the workflow opened (found by the `release-autofix` label and a hidden marker naming the failed run), its state, and the agent runs. Failed builds in the Actions table link to their fix.
 
