@@ -20,6 +20,9 @@ const PHASE_TONE = {
   released: "good", rejected: "bad", rolling_out: "info", halted: "bad", draft: "neutral", unknown: "neutral",
 };
 const CI_TONE = { success: "good", failure: "bad", in_progress: "info", queued: "warn", cancelled: "neutral", skipped: "neutral", unknown: "neutral" };
+const AUTOFIX_LABEL = { fixed: "Fix PR", needs_human: "Needs a person", gave_up: "Gave up", transient: "Re-ran", unknown: "Auto-fix" };
+const AUTOFIX_STATE_TONE = { open: "warn", merged: "good", closed: "neutral" };
+const AUTOFIX_TEMPLATE = "https://github.com/chrisgermon/release-dashboard/blob/HEAD/templates/release-autofix.yml";
 const CONN_LABEL = { connected: "Connected", not_connected: "Not connected", not_configured: "Not configured", error: "Error" };
 const CONN_TONE = { connected: "good", not_connected: "warn", not_configured: "neutral", error: "bad" };
 
@@ -100,6 +103,7 @@ function appCard(app) {
         h("dd", {}, tf ? [`${tf.version ?? "?"} (${tf.buildNumber}) `, pill(humanize(tf.externalState ?? tf.internalState ?? tf.processingState)), " ", when(tf.uploadedAt)] : h("span", { class: "muted" }, "None")),
         h("dt", {}, "App Store"),
         h("dd", {}, review ? [`${review.version ?? "?"} `, pill(PHASE_LABEL[review.phase], PHASE_TONE[review.phase])] : h("span", { class: "muted" }, "None")),
+        snap.autofix?.installed ? [h("dt", {}, "Auto-fix"), h("dd", {}, autofixSummary(snap.autofix))] : null,
         h("dt", {}, "Play"),
         h("dd", {}, rel ? [`${prod.track}: ${rel.name ?? rel.versionCodes.join(", ")} `, pill(playLabel(rel), playTone(rel))] : h("span", { class: "muted" }, "None")),
       ),
@@ -109,6 +113,13 @@ function appCard(app) {
   return h("a", { class: "card app-card", href: `#/app/${app.id}` },
     h("div", { class: "card-head" }, h("h2", {}, app.name), h("span", { class: "muted" }, app.stack)),
     body);
+}
+
+function autofixSummary(af) {
+  const open = af.items.filter((i) => i.state === "open");
+  if (open.length) return [pill(`${open.length} open`, "warn"), " ", open[0].title];
+  const last = af.items[0];
+  return last ? [pill(last.state, AUTOFIX_STATE_TONE[last.state]), " ", AUTOFIX_LABEL[last.outcome], " · ", when(last.createdAt)] : h("span", { class: "muted" }, "No attempts yet");
 }
 
 function playLabel(r) {
@@ -145,17 +156,51 @@ function table(headers, rows) {
     h("tbody", {}, rows)));
 }
 
+function autofixFor(snap, run) {
+  return (snap.autofix?.items ?? []).filter((i) => i.failedRunId === run.id);
+}
+
 function renderBuilds(snap) {
   const runs = snap.workflowRuns;
   return section("GitHub Actions builds", connNote(snap.sources.github),
     runs.length ? table(["Status", "Workflow", "Run", "Branch", "Jobs", "Started"], runs.map((r) => h("tr", {},
-      h("td", {}, pill(r.status.replace("_", " "), CI_TONE[r.status])),
+      h("td", {}, pill(r.status.replace("_", " "), CI_TONE[r.status]),
+        autofixFor(snap, r).map((i) => h("div", { class: "small" }, link(i.url, `${AUTOFIX_LABEL[i.outcome]} #${i.number}`)))),
       h("td", {}, r.workflowName, h("div", { class: "muted small" }, r.path)),
       h("td", {}, link(r.url, `#${r.number}${r.attempt > 1 ? ` (try ${r.attempt})` : ""}`), h("div", { class: "muted small" }, `${r.event} · ${r.sha}${r.actor ? ` · ${r.actor}` : ""}`)),
       h("td", {}, r.branch),
       h("td", {}, r.jobs.length ? h("div", { class: "jobs" }, r.jobs.map((j) => h("span", { class: `job ${CI_TONE[j.status]}`, title: j.status }, link(j.url, j.name)))) : h("span", { class: "muted" }, "…")),
       h("td", {}, when(r.startedAt)),
     ))) : empty("No runs for the configured workflow files yet."));
+}
+
+function renderAutofix(snap) {
+  const af = snap.autofix;
+  if (!af) return null;
+  if (!af.installed) {
+    return section("Auto-fix", h("p", { class: "muted" }, `${af.detail} When a release fails, the auto-fix workflow hands the logs to a coding agent that opens a fix PR. `,
+      link(AUTOFIX_TEMPLATE, "Install it from the template.")));
+  }
+  const byRun = new Map(snap.workflowRuns.map((r) => [r.id, r]));
+  return section("Auto-fix",
+    h("p", { class: "muted small" }, af.detail),
+    af.items.length ? table(["State", "Attempt", "Failed release", "Opened"], af.items.map((i) => {
+      const failed = i.failedRunId ? byRun.get(i.failedRunId) : null;
+      return h("tr", {},
+        h("td", {}, pill(i.state, AUTOFIX_STATE_TONE[i.state]), " ", pill(AUTOFIX_LABEL[i.outcome], i.outcome === "fixed" ? "info" : i.outcome === "transient" ? "neutral" : "bad")),
+        h("td", {}, link(i.url, `${i.kind === "pr" ? "PR" : "Issue"} #${i.number}`), " ", i.title, i.attempt ? h("div", { class: "muted small" }, `attempt ${i.attempt}`) : null),
+        h("td", {}, failed ? [link(failed.url, `${failed.workflowName} #${failed.number}`)] : i.failedRunId ? link(`https://github.com/${snap.app.repository}/actions/runs/${i.failedRunId}`, `run ${i.failedRunId}`) : "", i.workflowPath ? h("div", { class: "muted small" }, i.workflowPath.replace(".github/workflows/", "")) : null),
+        h("td", {}, when(i.createdAt)),
+      );
+    })) : empty("No auto-fix attempts yet. They appear here when a release fails."),
+    af.runs.length ? h("details", {}, h("summary", { class: "muted small" }, `Agent runs (${af.runs.length})`),
+      table(["Status", "Run", "Trigger", "Started"], af.runs.map((r) => h("tr", {},
+        h("td", {}, pill(r.status.replace("_", " "), CI_TONE[r.status])),
+        h("td", {}, link(r.url, `#${r.number}`), h("div", { class: "muted small" }, r.title)),
+        h("td", {}, r.event),
+        h("td", {}, when(r.startedAt)),
+      )))) : null,
+  );
 }
 
 function renderTestFlight(snap) {
@@ -221,13 +266,13 @@ function renderApp(id) {
       app.ios ? ` · iOS ${app.ios.bundleId}` : "", app.android ? ` · Android ${app.android.packageName}` : ""]),
     snap ? sourceDots(snap) : null);
   if (!snap) { view.replaceChildren(head, empty("Loading…")); return; }
-  view.replaceChildren(head, renderReview(snap), renderBuilds(snap), renderTestFlight(snap), renderPlay(snap), renderListings(snap));
+  view.replaceChildren(head, renderReview(snap), renderBuilds(snap), renderAutofix(snap), renderTestFlight(snap), renderPlay(snap), renderListings(snap));
 }
 
 /* ---------- settings ---------- */
 
 const SECRET_INFO = {
-  GITHUB_TOKEN: { label: "GitHub token", help: "Fine-grained PAT with Actions: Read on each app repo.", multiline: false },
+  GITHUB_TOKEN: { label: "GitHub token", help: "Fine-grained PAT with Actions: Read on each app repo (plus Issues: Read and Pull requests: Read to list auto-fix attempts).", multiline: false },
   APP_STORE_CONNECT_ISSUER_ID: { label: "App Store Connect issuer ID", help: "Users and Access > Integrations > App Store Connect API.", multiline: false },
   APP_STORE_CONNECT_KEY_ID: { label: "App Store Connect key ID", help: "The 10 character key id.", multiline: false },
   APP_STORE_CONNECT_PRIVATE_KEY: { label: "App Store Connect .p8 key", help: "Paste the whole AuthKey_XXXX.p8 file.", multiline: true },

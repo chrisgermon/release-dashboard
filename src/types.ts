@@ -104,11 +104,37 @@ export type Listing = {
   video: string | null;
 };
 
+export type AutofixOutcome = "fixed" | "needs_human" | "gave_up" | "transient" | "unknown";
+
+/** A PR or issue opened by an app repo's release-autofix.yml workflow. */
+export type AutofixItem = {
+  kind: "pr" | "issue";
+  number: number;
+  title: string;
+  state: "open" | "merged" | "closed";
+  outcome: AutofixOutcome;
+  workflowPath: string | null;
+  failedRunId: number | null;
+  attempt: number | null;
+  url: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type Autofix = {
+  /** false when the repo has no .github/workflows/release-autofix.yml. */
+  installed: boolean;
+  detail: string;
+  runs: WorkflowRun[];
+  items: AutofixItem[];
+};
+
 export type AppSnapshot = {
   app: AppConfig & { repositoryUrl: string };
   fetchedAt: string;
   sources: { github: Connection; appStore: Connection; play: Connection };
   workflowRuns: WorkflowRun[];
+  autofix: Autofix;
   testflight: TestFlightBuild[];
   testflightGroups: TestFlightGroup[];
   playTracks: PlayTrack[];

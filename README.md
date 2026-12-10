@@ -27,7 +27,7 @@ Each source that has no credentials shows as "not connected" and the rest still 
 | Variable | Used for |
 | --- | --- |
 | `DASHBOARD_USER`, `DASHBOARD_PASSWORD` | HTTP basic auth. The password is required when `NODE_ENV=production` (set in the Docker image). |
-| `GITHUB_TOKEN` | Fine-grained PAT with **Actions: Read** (and Metadata) on each app repo. |
+| `GITHUB_TOKEN` | Fine-grained PAT with **Actions: Read** (and Metadata) on each app repo. Add **Issues: Read** and **Pull requests: Read** to list auto-fix attempts. |
 | `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_PRIVATE_KEY` | App Store Connect API key. App Manager or Developer role. The key can be the `.p8` text, with `\n` for newlines, or base64 of the file. |
 | `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` | Service account JSON (raw or base64). Invite the account in Play Console > Users and permissions with "View app information" and "View releases" (or release manager). |
 | `APPS_CONFIG` | Optional path to an apps file, or the JSON itself. Lets you add apps from Coolify without a commit. |
@@ -35,6 +35,14 @@ Each source that has no credentials shows as "not connected" and the rest still 
 | `CACHE_TTL_SECONDS` | Snapshot cache per app. Default 120. The Refresh button bypasses it. |
 
 The same App Store Connect key and Play service account used by fastlane (`app_store_connect_api_key`, `json_key_data`) work here.
+
+## Auto-fix for failed releases
+
+[`templates/release-autofix.yml`](templates/release-autofix.yml) is a GitHub Actions workflow for an app repo. When a release workflow fails on the default branch it gives the failed job logs to a coding agent (Claude Code, `anthropics/claude-code-action`), which either opens a fix PR, opens a "needs a person" issue with exact steps (portal, secrets, CI changes), or re-runs a transient failure once. Merging a fix PR dispatches the release again.
+
+Guardrails: the agent only edits files (the workflow commits and pushes to an `autofix/*` branch), changes under `.github/`, signing material and secrets are thrown away, nothing merges automatically, at most 3 attempts per release workflow per 24 hours, and none while an earlier fix PR or issue is open. The header of the template lists the setup (an `ANTHROPIC_API_KEY` secret is the only requirement) and what to change per app.
+
+The dashboard shows an **Auto-fix** panel per app: every PR and issue the workflow opened (found by the `release-autofix` label and a hidden marker naming the failed run), its state, and the agent runs. Failed builds in the Actions table link to their fix.
 
 ## Settings page
 
