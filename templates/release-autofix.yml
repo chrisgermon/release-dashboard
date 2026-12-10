@@ -30,13 +30,15 @@ name: Release auto-fix
 #     one "re-run failed jobs" and no PR.
 #
 # Setup (Settings → Secrets and variables → Actions)
-#   Secrets (required): ANTHROPIC_API_KEY, or CLAUDE_CODE_OAUTH_TOKEN.
+#   Secrets (required, one of): ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, or
+#     OPENROUTER_API_KEY (runs Claude Code through OpenRouter's Anthropic-
+#     compatible endpoint; used first when set).
 #   Secrets (optional): AUTOFIX_TOKEN, a fine-grained PAT (Contents, Pull
 #     requests, Issues: read/write; Actions: read/write) on this repo. PRs
 #     opened with the default GITHUB_TOKEN do not start other workflows, so
 #     without it ci.yml will not run on fix PRs until you push to them.
 #   Variables (optional): AUTOFIX_MAX_ATTEMPTS (default 3), AUTOFIX_MODEL
-#     (default claude-opus-5-5), AUTOFIX_ENABLED=false to switch it off,
+#     (default claude-opus-5-5, or ~anthropic/claude-opus-latest on OpenRouter), AUTOFIX_ENABLED=false to switch it off,
 #     AUTOFIX_VERIFY=true to dispatch the release on the fix branch straight
 #     away (iOS then uploads a TestFlight build from unmerged code, and the
 #     fix runs with the signing secrets before anyone has reviewed it, so it
@@ -116,14 +118,14 @@ jobs:
           GH_TOKEN: ${{ secrets.AUTOFIX_TOKEN || secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
-          HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+          HAS_KEY: ${{ secrets.OPENROUTER_API_KEY != '' || secrets.ANTHROPIC_API_KEY != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
         run: |
           set -euo pipefail
           out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
           skip() { echo "::notice::$1"; out action skip; exit 0; }
 
           if [ "$HAS_KEY" != "true" ]; then
-            skip "ANTHROPIC_API_KEY (or CLAUDE_CODE_OAUTH_TOKEN) is not set; auto-fix is off."
+            skip "None of OPENROUTER_API_KEY, ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN is set; auto-fix is off."
           fi
 
           run=$(gh api "repos/$REPO/actions/runs/$RUN_ID")
@@ -257,12 +259,29 @@ jobs:
           fi
           wc -c .autofix/failure.md
 
+      # With OPENROUTER_API_KEY, Claude Code talks to OpenRouter's Anthropic-
+      # compatible API (https://openrouter.ai/docs/guides/coding-agents/claude-code-integration).
+      - name: Pick the model provider
+        id: provider
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          MODEL: ${{ vars.AUTOFIX_MODEL }}
+        run: |
+          if [ -n "$OPENROUTER_API_KEY" ]; then
+            echo "ANTHROPIC_BASE_URL=https://openrouter.ai/api" >> "$GITHUB_ENV"
+            echo "ANTHROPIC_AUTH_TOKEN=$OPENROUTER_API_KEY" >> "$GITHUB_ENV"
+            echo "model=${MODEL:-~anthropic/claude-opus-latest}" >> "$GITHUB_OUTPUT"
+            echo "::notice::Using OpenRouter."
+          else
+            echo "model=${MODEL:-claude-opus-5-5}" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Run the coding agent
         id: agent
         uses: anthropics/claude-code-action@v1
         with:
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          anthropic_api_key: ${{ secrets.OPENROUTER_API_KEY || secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.OPENROUTER_API_KEY == '' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           prompt: |
             A release workflow in this repository failed. Find the root cause and fix it in the code.
@@ -293,7 +312,7 @@ jobs:
             summary of the change (or why there is none), human_steps if any, and a suggested
             entry for .github/release-autofix.md so the next failure of this kind is quicker.
           claude_args: >-
-            --model ${{ vars.AUTOFIX_MODEL || 'claude-opus-5-5' }}
+            --model ${{ steps.provider.outputs.model }}
             --max-turns 80
             --allowedTools "Read,Edit,Write,Glob,Grep,WebSearch,Bash(flutter analyze:*),Bash(flutter test:*),Bash(flutter pub get:*),Bash(dart format:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(ls:*)"
             --disallowedTools "Bash(git push:*),Bash(git commit:*),Bash(gh:*),Bash(curl:*),Bash(wget:*),WebFetch"
