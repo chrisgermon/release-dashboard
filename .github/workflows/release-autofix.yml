@@ -455,7 +455,20 @@ jobs:
             gh api "repos/$REPO/issues/$PR_NUMBER/comments" -f body="Attempt $ATTEMPT pushed after [run $RUN_ID]($RUN_URL) failed: $summary" >/dev/null
             pr=$PR_NUMBER
           else
-            pr=$(gh api "repos/$REPO/pulls" -f title="$title" -f head="$FIX_BRANCH" -f base="$BASE_BRANCH" -f body="$body" --jq .number)
+            if ! pr=$(gh api "repos/$REPO/pulls" -f title="$title" -f head="$FIX_BRANCH" -f base="$BASE_BRANCH" -f body="$body" --jq .number 2>.autofix/pr-error.txt); then
+              # Usually "GitHub Actions is not permitted to create or approve
+              # pull requests": the repo setting is off and no AUTOFIX_TOKEN
+              # is set. The fix is pushed, so hand it over as an issue.
+              compare="https://github.com/$REPO/compare/$BASE_BRANCH...$FIX_BRANCH?expand=1"
+              echo "::warning::Could not open the fix PR ($(cat .autofix/pr-error.txt)). Opening an issue instead."
+              issue_body="The auto-fix agent pushed a fix for **$WORKFLOW_NAME** ([run $RUN_ID]($RUN_URL)) to \`$FIX_BRANCH\`, but could not open the pull request: $(cat .autofix/pr-error.txt)
+
+          **[Open the PR from this branch]($compare)**, then add the \`$LABEL\` label so merging it re-runs the release. To let auto-fix open PRs itself, turn on *Settings → Actions → General → Workflow permissions → Allow GitHub Actions to create and approve pull requests*, or add an \`AUTOFIX_TOKEN\` secret.
+
+          $body"
+              gh api "repos/$REPO/issues" -f title="Auto-fix ready to review: $title" -f body="$issue_body" -f "labels[]=$LABEL" >/dev/null
+              exit 0
+            fi
             gh api "repos/$REPO/issues/$pr/labels" -f "labels[]=$LABEL" >/dev/null
             gh api "repos/$REPO/issues/$pr/assignees" -f "assignees[]=$OWNER" >/dev/null || true
           fi
