@@ -27,7 +27,7 @@ Each source that has no credentials shows as "not connected" and the rest still 
 | Variable | Used for |
 | --- | --- |
 | `DASHBOARD_USER`, `DASHBOARD_PASSWORD` | HTTP basic auth. The password is required when `NODE_ENV=production` (set in the Docker image). |
-| `GITHUB_TOKEN` | Fine-grained PAT with **Actions: Read** (and Metadata) on each app repo. Add **Issues: Read** and **Pull requests: Read** to list auto-fix attempts. |
+| `GITHUB_TOKEN` | Fine-grained PAT with **Actions: Read** (and Metadata) on each app repo. Add **Issues: Read** and **Pull requests: Read** to list auto-fix attempts, and **Secrets: Read and write** to push the auto-fix key from Settings. |
 | `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_PRIVATE_KEY` | App Store Connect API key. App Manager or Developer role. The key can be the `.p8` text, with `\n` for newlines, or base64 of the file. |
 | `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` | Service account JSON (raw or base64). Invite the account in Play Console > Users and permissions with "View app information" and "View releases" (or release manager). |
 | `APPS_CONFIG` | Optional path to an apps file, or the JSON itself. Lets you add apps from Coolify without a commit. |
@@ -40,7 +40,7 @@ The same App Store Connect key and Play service account used by fastlane (`app_s
 
 [`.github/workflows/release-autofix.yml`](.github/workflows/release-autofix.yml) is a shared, reusable GitHub Actions workflow for every app. When an app's release workflow fails on its default branch, the failed job logs go to a coding agent (Claude Code, `anthropics/claude-code-action`, directly or through OpenRouter), which either opens a fix PR, opens a "needs a person" issue with exact steps (portal, secrets, CI changes), or re-runs a transient failure once. Merging a fix PR dispatches the release again.
 
-To add an app: copy [`templates/release-autofix.yml`](templates/release-autofix.yml) (a ~15 line caller) into the app repo as `.github/workflows/release-autofix.yml`, set its release workflow names and paths, and add an `OPENROUTER_API_KEY` (or `ANTHROPIC_API_KEY`) Actions secret to that repo. Optionally add `.github/release-autofix.md` with failures the app has hit before ([example](templates/release-autofix.playbook.example.md)). Changes to the shared workflow reach every app on its next run.
+To add an app: copy [`templates/release-autofix.yml`](templates/release-autofix.yml) (a ~15 line caller) into the app repo as `.github/workflows/release-autofix.yml`, set its release workflow names and paths, and give that repo the `OPENROUTER_API_KEY` Actions secret: add the app on the Settings page and press **Push saved key again**, or add the secret by hand (or `ANTHROPIC_API_KEY` instead). Optionally add `.github/release-autofix.md` with failures the app has hit before ([example](templates/release-autofix.playbook.example.md)). Changes to the shared workflow reach every app on its next run.
 
 Guardrails: the agent only edits files (the workflow commits and pushes to an `autofix/*` branch), changes under `.github/`, signing material and secrets are thrown away, nothing merges automatically, at most 3 attempts per release workflow per 24 hours, and none while an earlier fix PR or issue is open. The header of the shared workflow lists every setting.
 
@@ -53,6 +53,7 @@ Open **Settings** in the top bar to:
 - add, edit and remove apps
 - paste in the GitHub token, App Store Connect key and Play service account JSON
 - set an App Store Connect key per Apple team (apps pick the key by `ios.teamId`; teams without one use the default key)
+- save the auto-fix agent's OpenRouter key and push it to every app repo as the `OPENROUTER_API_KEY` Actions secret (encrypted with each repo's public key, as GitHub requires), push it again after adding an app, and check which repos have it
 - run a connection check against every API for every app
 
 Settings are saved to `$DATA_DIR/settings.json` (mode 600, `/app/data` in Docker, so mount a persistent volume there). Keys saved there override the same env vars, and the API never returns their values, only whether they are set and a short hint. Until apps are saved from the page, the list comes from `config/apps.json` (or `APPS_CONFIG`). "Reset to repo config" goes back to that file.
@@ -86,7 +87,7 @@ Leave out `ios` or `android` for single-store apps. Leave `workflowPaths` empty 
 - `GET /api/health` (no login) returns `{ "ok": true }`
 - `GET /api/apps` lists configured apps
 - `GET /api/apps/:id[?refresh=1]` returns one snapshot
-- `GET /api/settings`, `PUT /api/settings/apps`, `DELETE /api/settings/apps`, `PUT /api/settings/secrets` back the Settings page
+- `GET /api/settings`, `PUT /api/settings/apps`, `DELETE /api/settings/apps`, `PUT /api/settings/secrets`, `PUT|POST|DELETE /api/settings/autofix-key` and `GET /api/settings/autofix-key/repos` back the Settings page
 
 ## Deploy
 

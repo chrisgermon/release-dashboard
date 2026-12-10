@@ -23,6 +23,8 @@ type SettingsFile = {
   secrets?: Partial<Record<SecretKey, string>>;
   /** App Store Connect keys per Apple team id. Apps without one use the default key. */
   ascKeys?: Record<string, AscKey>;
+  /** Key the release auto-fix agent uses, pushed to each app repo as an Actions secret. */
+  autofixKey?: string;
 };
 
 export type AscKeyStatus = {
@@ -56,6 +58,7 @@ export class SettingsStore {
         apps: parsed.apps ? parseApps({ apps: parsed.apps }) : undefined,
         secrets: parsed.secrets ?? {},
         ascKeys: parsed.ascKeys ?? {},
+        autofixKey: parsed.autofixKey,
       };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error(`Could not read ${this.file}:`, error);
@@ -163,6 +166,36 @@ export class SettingsStore {
         issuerId: usable?.issuerId ?? null,
       };
     });
+  }
+
+  autofixKey(): string | undefined {
+    return this.data.autofixKey?.trim() || undefined;
+  }
+
+  async setAutofixKey(value: unknown): Promise<string> {
+    if (typeof value !== "string" || !value.trim()) throw new Error("Paste the OpenRouter API key");
+    const key = value.trim();
+    if (/\s/.test(key) || key.length < 20 || key.length > 400) throw new Error("That doesn't look like an API key");
+    this.data.autofixKey = key;
+    await this.save();
+    return key;
+  }
+
+  async clearAutofixKey(): Promise<void> {
+    delete this.data.autofixKey;
+    await this.save();
+  }
+
+  /** Repositories of the configured apps, each once. */
+  repositories(): { repository: string; apps: string[] }[] {
+    const repos = new Map<string, string[]>();
+    for (const app of this.apps()) repos.set(app.repository, [...(repos.get(app.repository) ?? []), app.name]);
+    return [...repos.entries()].map(([repository, apps]) => ({ repository, apps }));
+  }
+
+  autofixKeyStatus(): { set: boolean; hint: string | null } {
+    const key = this.autofixKey();
+    return { set: Boolean(key), hint: key ? `…${key.slice(-4)}` : null };
   }
 
   secretStatus(): SecretStatus[] {
