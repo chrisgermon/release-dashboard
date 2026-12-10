@@ -69,6 +69,16 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   }
 }
 
+function state(store: SettingsStore) {
+  return {
+    apps: store.apps(),
+    appsSource: store.appsSource(),
+    secrets: store.secretStatus(),
+    ascKeys: store.ascKeyStatus(),
+    file: store.file,
+  };
+}
+
 export function createHandler(options: ServerOptions) {
   const findApp = (id: string) => options.apps().find((app) => app.id === id);
 
@@ -76,7 +86,7 @@ export function createHandler(options: ServerOptions) {
     const store = options.settings;
     if (!store) return send(res, 404, { error: "Settings are disabled" });
     if (req.method === "GET" && pathname === "/api/settings") {
-      return send(res, 200, { apps: store.apps(), appsSource: store.appsSource(), secrets: store.secretStatus(), file: store.file });
+      return send(res, 200, state(store));
     }
     if (req.method !== "PUT" && req.method !== "POST" && req.method !== "DELETE") return send(res, 405, { error: "Method not allowed" });
     // Basic auth is sent automatically by browsers, so writes need a header a cross-site form cannot set.
@@ -89,6 +99,8 @@ export function createHandler(options: ServerOptions) {
         await store.resetApps();
       } else if (req.method === "PUT" && pathname === "/api/settings/secrets") {
         await store.setSecrets(await readJson(req));
+      } else if (req.method === "PUT" && pathname === "/api/settings/asc-keys") {
+        await store.setAscKey(await readJson(req));
       } else {
         return send(res, 404, { error: "Not found" });
       }
@@ -96,7 +108,7 @@ export function createHandler(options: ServerOptions) {
       return send(res, 400, { error: error instanceof Error ? error.message : String(error) });
     }
     options.onSettingsChange?.();
-    return send(res, 200, { apps: store.apps(), appsSource: store.appsSource(), secrets: store.secretStatus(), file: store.file });
+    return send(res, 200, state(store));
   }
 
   return async (req: IncomingMessage, res: ServerResponse) => {
