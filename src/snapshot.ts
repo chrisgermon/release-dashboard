@@ -28,6 +28,7 @@ export async function buildSnapshot(app: AppConfig, sources: Sources): Promise<A
     fetchedAt: new Date().toISOString(),
     sources: { github: github.connection, appStore: appStore.connection, play: play.connection },
     workflowRuns: github.runs,
+    autofix: github.autofix,
     testflight: appStore.builds,
     testflightGroups: appStore.groups,
     playTracks: play.tracks,

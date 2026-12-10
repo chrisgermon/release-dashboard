@@ -3,7 +3,7 @@ import { generateKeyPairSync, verify } from "node:crypto";
 import { test } from "node:test";
 
 import { loadAppStore } from "../src/sources/app-store.ts";
-import { loadGithub } from "../src/sources/github.ts";
+import { loadGithub, parseAutofixMarker } from "../src/sources/github.ts";
 import { loadPlay } from "../src/sources/play.ts";
 import type { AppConfig } from "../src/types.ts";
 import type { FetchLike } from "../src/http.ts";
@@ -54,6 +54,49 @@ test("github filters runs by workflow path and loads jobs", async () => {
   assert.equal(result.runs.length, 1);
   assert.equal(result.runs[0].sha, "abcdef1");
   assert.equal(result.runs[0].jobs[0].status, "success");
+});
+
+test("github lists auto-fix PRs and issues from the release-autofix workflow", async () => {
+  const marker = (o: object) => `body\n<!-- release-autofix: ${JSON.stringify(o)} -->`;
+  const fetch = fakeFetch([
+    [/\/workflows\/release-autofix\.yml\/runs/, () => ({
+      workflow_runs: [
+        { id: 10, name: "Release auto-fix", path: ".github/workflows/release-autofix.yml", status: "completed", conclusion: "success", event: "workflow_run" },
+        { id: 11, name: "Release auto-fix", path: ".github/workflows/release-autofix.yml", status: "completed", conclusion: "skipped", event: "pull_request" },
+      ],
+    })],
+    [/\/issues\?labels=release-autofix/, () => [
+      { number: 5, title: "Register widget App ID", state: "open", html_url: "pr5", pull_request: { merged_at: null },
+        body: marker({ workflow: ".github/workflows/ios-release.yml", run: 1, outcome: "fixed", attempt: 1 }) },
+      { number: 4, title: "Release failure needs a person", state: "closed", html_url: "i4", body: marker({ workflow: ".github/workflows/ios-release.yml", run: 3, outcome: "needs_human" }) },
+      { number: 3, title: "Old fix", state: "closed", html_url: "pr3", pull_request: { merged_at: "2026-12-01T00:00:00Z" }, body: "no marker" },
+    ]],
+    [/\/jobs/, () => ({ jobs: [] })],
+    [/\/actions\/runs\?/, () => ({ workflow_runs: [] })],
+  ]);
+  const { autofix } = await loadGithub(app, "t", fetch);
+  assert.equal(autofix.installed, true);
+  assert.deepEqual(autofix.runs.map((r) => r.id), [10]);
+  assert.deepEqual(autofix.items.map((i) => [i.kind, i.state, i.outcome, i.failedRunId]), [
+    ["pr", "open", "fixed", 1],
+    ["issue", "closed", "needs_human", 3],
+    ["pr", "merged", "unknown", null],
+  ]);
+  assert.equal(autofix.detail, "1 open, 3 recent.");
+});
+
+test("github reports auto-fix as not installed when the workflow is missing", async () => {
+  const fetch = fakeFetch([[/\/actions\/runs\?/, () => ({ workflow_runs: [] })]]);
+  const { autofix } = await loadGithub(app, "t", fetch);
+  assert.equal(autofix.installed, false);
+  assert.match(autofix.detail, /release-autofix\.yml/);
+});
+
+test("auto-fix marker parsing takes the last marker and tolerates junk", () => {
+  assert.equal(parseAutofixMarker(null).outcome, "unknown");
+  assert.equal(parseAutofixMarker("<!-- release-autofix: {bad -->").workflow, null);
+  const both = '<!-- release-autofix: {"run":1,"outcome":"fixed"} --> x <!-- release-autofix: {"run":2,"outcome":"gave_up"} -->';
+  assert.deepEqual(parseAutofixMarker(both), { workflow: null, run: 2, outcome: "gave_up", attempt: null });
 });
 
 test("app store signs ES256 and parses builds, versions and listings", async () => {
