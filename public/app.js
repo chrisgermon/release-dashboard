@@ -272,7 +272,7 @@ function renderApp(id) {
 /* ---------- settings ---------- */
 
 const SECRET_INFO = {
-  GITHUB_TOKEN: { label: "GitHub token", help: "Fine-grained PAT with Actions: Read on each app repo (plus Issues: Read and Pull requests: Read to list auto-fix attempts).", multiline: false },
+  GITHUB_TOKEN: { label: "GitHub token", help: "Fine-grained PAT with Actions: Read on each app repo (plus Issues: Read and Pull requests: Read to list auto-fix attempts, and Secrets: Read and write to push the auto-fix key).", multiline: false },
   APP_STORE_CONNECT_ISSUER_ID: { label: "Default App Store Connect issuer ID", help: "Users and Access > Integrations > App Store Connect API.", multiline: false },
   APP_STORE_CONNECT_KEY_ID: { label: "Default App Store Connect key ID", help: "The 10 character key id.", multiline: false },
   APP_STORE_CONNECT_PRIVATE_KEY: { label: "Default App Store Connect .p8 key", help: "Paste the whole AuthKey_XXXX.p8 file.", multiline: true },
@@ -461,6 +461,77 @@ function renderAscTeamsPanel() {
   return panel;
 }
 
+// Last per-repo result for the auto-fix key: from a save/push, or the live check.
+let autofixResults = null;
+let autofixChecking = false;
+
+function renderAutofixKeyPanel() {
+  const st = settingsState.autofixKey;
+  const field = h("input", { type: "password", placeholder: st.set ? "Paste a new key to replace" : "sk-or-v1-…", autocomplete: "off", spellcheck: "false" });
+  const results = h("div", {});
+  const showResults = () => {
+    if (!autofixResults) { results.replaceChildren(autofixChecking ? h("p", { class: "muted" }, "Checking repos…") : null); return; }
+    results.replaceChildren(table(["Repository", "Apps", st.secret, "Changed"], autofixResults.map((r) =>
+      h("tr", {},
+        h("td", { class: "mono" }, r.repository),
+        h("td", {}, r.apps.join(", ")),
+        h("td", {}, pill(r.ok ? r.detail : r.detail === "Not set" ? "not set" : "error", r.ok ? "good" : r.detail === "Not set" ? "warn" : "bad"),
+          r.ok || r.detail === "Not set" ? null : h("div", { class: "muted small" }, r.detail)),
+        h("td", { class: "muted small" }, r.updatedAt ? new Date(r.updatedAt).toLocaleString() : "")))));
+  };
+  const check = async () => {
+    autofixChecking = true; autofixResults = null; showResults();
+    try { autofixResults = (await getJson("/api/settings/autofix-key/repos")).results; }
+    catch (e) { flash(panel, e.message, "bad"); }
+    autofixChecking = false; showResults();
+  };
+  const summarize = (data) => {
+    const bad = data.results.filter((r) => !r.ok);
+    return bad.length ? `Saved, but ${bad.length} of ${data.results.length} repos failed. See the table.` : `Saved and pushed to ${data.results.length} repo${data.results.length === 1 ? "" : "s"}.`;
+  };
+  const save = async () => {
+    if (!field.value.trim()) return flash(panel, "Paste the OpenRouter API key.", "bad");
+    try {
+      const data = await sendJson("PUT", "/api/settings/autofix-key", { value: field.value });
+      autofixResults = data.results;
+      await afterSettingsChange(data);
+      flash(document.getElementById("autofix-key-panel"), summarize(data), data.results.every((r) => r.ok) ? "good" : "bad");
+    } catch (e) { flash(panel, e.message, "bad"); }
+  };
+  const push = async () => {
+    try {
+      const data = await sendJson("POST", "/api/settings/autofix-key");
+      autofixResults = data.results;
+      await afterSettingsChange(data);
+      flash(document.getElementById("autofix-key-panel"), summarize(data).replace("Saved and pushed", "Pushed").replace("Saved, but", "Push done, but"), data.results.every((r) => r.ok) ? "good" : "bad");
+    } catch (e) { flash(panel, e.message, "bad"); }
+  };
+  const forget = async () => {
+    try { await afterSettingsChange(await sendJson("DELETE", "/api/settings/autofix-key")); }
+    catch (e) { flash(panel, e.message, "bad"); }
+  };
+  const panel = section("Auto-fix agent key (OpenRouter)",
+    h("p", { class: "muted" }, "The coding agent that fixes failed releases signs in to OpenRouter with this key. Saving it here stores it on the server and writes it to every app's repository as the ",
+      h("code", {}, st.secret), " Actions secret. The GitHub token under API keys needs the Secrets permission (Read and write) on those repos."),
+    h("div", { class: "secret" },
+      h("div", { class: "secret-head" },
+        h("strong", {}, "OpenRouter API key"), " ",
+        st.set ? pill("saved here", "good") : pill("not saved here", "warn"),
+        st.hint ? h("span", { class: "muted small mono" }, ` ${st.hint}`) : null),
+      h("div", { class: "muted small" }, "openrouter.ai > Keys. Repos: ", st.repositories.map((r) => r.repository).join(", ") || "none yet"),
+      field,
+      h("div", { class: "form-actions" },
+        h("button", { type: "button", class: "primary", onclick: save }, st.set ? "Replace and push to repos" : "Save and push to repos"),
+        st.set ? h("button", { type: "button", onclick: push }, "Push saved key again") : null,
+        h("button", { type: "button", onclick: check }, "Check repos"),
+        st.set ? h("button", { type: "button", onclick: forget, title: "Removes the dashboard's copy. The repo secrets stay." }, "Forget saved key") : null)),
+    results);
+  panel.id = "autofix-key-panel";
+  showResults();
+  if (!autofixResults && !autofixChecking && st.repositories.length) check();
+  return panel;
+}
+
 function renderConnectionsPanel() {
   const out = h("div", {});
   const run = async () => {
@@ -485,7 +556,7 @@ async function renderSettings() {
   view.replaceChildren(
     h("section", { class: "intro" }, h("a", { href: "#/", class: "back" }, "← All apps"), h("h1", {}, "Settings"),
       h("p", { class: "muted" }, "Apps on the dashboard and the API keys used to read GitHub, App Store Connect and Google Play.")),
-    renderAppsPanel(), renderAscTeamsPanel(), renderSecretsPanel(), renderConnectionsPanel());
+    renderAppsPanel(), renderAscTeamsPanel(), renderSecretsPanel(), renderAutofixKeyPanel(), renderConnectionsPanel());
 }
 
 /* ---------- routing ---------- */
@@ -505,7 +576,7 @@ async function refreshAll(fresh) {
 }
 
 document.getElementById("refresh").addEventListener("click", () => refreshAll(true));
-window.addEventListener("hashchange", () => { if (location.hash.startsWith("#/settings")) settingsState = null; editing = null; view.replaceChildren(); route(); });
+window.addEventListener("hashchange", () => { if (location.hash.startsWith("#/settings")) { settingsState = null; autofixResults = null; } editing = null; view.replaceChildren(); route(); });
 
 try {
   ({ apps } = await getJson("/api/apps"));

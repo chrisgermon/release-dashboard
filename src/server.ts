@@ -4,6 +4,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { timingSafeEqual } from "node:crypto";
 
+import type { FetchLike } from "./http.ts";
+import { AUTOFIX_SECRET, putRepoSecret, repoSecretStatus, type RepoSecretResult } from "./sources/github-secrets.ts";
 import type { SettingsStore } from "./store.ts";
 import type { AppConfig, AppSnapshot } from "./types.ts";
 
@@ -24,6 +26,8 @@ export type ServerOptions = {
   settings?: SettingsStore | null;
   /** Called after settings change, e.g. to clear caches. */
   onSettingsChange?: () => void;
+  /** For tests: the fetch used to reach GitHub when syncing repo secrets. */
+  fetchImpl?: FetchLike;
 };
 
 function safeEqual(a: string, b: string): boolean {
@@ -69,14 +73,34 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   }
 }
 
+function asValue(body: unknown): unknown {
+  return body && typeof body === "object" && !Array.isArray(body) ? (body as { value?: unknown }).value : undefined;
+}
+
 function state(store: SettingsStore) {
   return {
     apps: store.apps(),
     appsSource: store.appsSource(),
     secrets: store.secretStatus(),
     ascKeys: store.ascKeyStatus(),
+    autofixKey: { ...store.autofixKeyStatus(), secret: AUTOFIX_SECRET, repositories: store.repositories() },
     file: store.file,
   };
+}
+
+/** Runs one call per app repository with the dashboard's GitHub token. */
+async function perRepo(
+  store: SettingsStore,
+  run: (repository: string, token: string) => Promise<RepoSecretResult>,
+): Promise<(RepoSecretResult & { apps: string[] })[]> {
+  const token = store.secret("GITHUB_TOKEN");
+  return Promise.all(
+    store.repositories().map(async ({ repository, apps }) =>
+      token
+        ? { ...(await run(repository, token)), apps }
+        : { repository, apps, ok: false, detail: "Set GITHUB_TOKEN under API keys first.", updatedAt: null },
+    ),
+  );
 }
 
 export function createHandler(options: ServerOptions) {
@@ -87,6 +111,10 @@ export function createHandler(options: ServerOptions) {
     if (!store) return send(res, 404, { error: "Settings are disabled" });
     if (req.method === "GET" && pathname === "/api/settings") {
       return send(res, 200, state(store));
+    }
+    const fetchImpl = options.fetchImpl ?? fetch;
+    if (req.method === "GET" && pathname === "/api/settings/autofix-key/repos") {
+      return send(res, 200, { results: await perRepo(store, (repo, token) => repoSecretStatus(repo, AUTOFIX_SECRET, token, fetchImpl)) });
     }
     if (req.method !== "PUT" && req.method !== "POST" && req.method !== "DELETE") return send(res, 405, { error: "Method not allowed" });
     // Basic auth is sent automatically by browsers, so writes need a header a cross-site form cannot set.
@@ -101,6 +129,18 @@ export function createHandler(options: ServerOptions) {
         await store.setSecrets(await readJson(req));
       } else if (req.method === "PUT" && pathname === "/api/settings/asc-keys") {
         await store.setAscKey(await readJson(req));
+      } else if ((req.method === "PUT" || req.method === "POST") && pathname === "/api/settings/autofix-key") {
+        // PUT saves a new key, POST pushes the saved one again (e.g. after adding an app).
+        let key = store.autofixKey();
+        if (req.method === "PUT") key = await store.setAutofixKey(asValue(await readJson(req)));
+        if (!key) throw new Error("No OpenRouter key saved yet");
+        const value = key;
+        const results = await perRepo(store, (repo, token) => putRepoSecret(repo, AUTOFIX_SECRET, value, token, fetchImpl));
+        options.onSettingsChange?.();
+        return send(res, 200, { ...state(store), results });
+      } else if (req.method === "DELETE" && pathname === "/api/settings/autofix-key") {
+        // Forgets the dashboard's copy only. The repo secrets stay until removed in GitHub.
+        await store.clearAutofixKey();
       } else {
         return send(res, 404, { error: "Not found" });
       }
