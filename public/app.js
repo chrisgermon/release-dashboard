@@ -224,9 +224,195 @@ function renderApp(id) {
   view.replaceChildren(head, renderReview(snap), renderBuilds(snap), renderTestFlight(snap), renderPlay(snap), renderListings(snap));
 }
 
+/* ---------- settings ---------- */
+
+const SECRET_INFO = {
+  GITHUB_TOKEN: { label: "GitHub token", help: "Fine-grained PAT with Actions: Read on each app repo.", multiline: false },
+  APP_STORE_CONNECT_ISSUER_ID: { label: "App Store Connect issuer ID", help: "Users and Access > Integrations > App Store Connect API.", multiline: false },
+  APP_STORE_CONNECT_KEY_ID: { label: "App Store Connect key ID", help: "The 10 character key id.", multiline: false },
+  APP_STORE_CONNECT_PRIVATE_KEY: { label: "App Store Connect .p8 key", help: "Paste the whole AuthKey_XXXX.p8 file.", multiline: true },
+  GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: { label: "Google Play service account JSON", help: "Paste the whole JSON key. Invite its email in Play Console > Users and permissions.", multiline: true },
+};
+const SOURCE_LABEL = { settings: "saved here", env: "from Coolify env" };
+
+async function sendJson(method, url, body) {
+  const res = await fetch(url, {
+    method,
+    headers: { "Content-Type": "application/json", "X-Requested-With": "release-dashboard" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error ?? `${res.status} ${res.statusText}`);
+  return data;
+}
+
+let settingsState = null;
+let editing = null; // app id being edited, "__new__" for a new app, or null
+
+async function afterSettingsChange(data) {
+  settingsState = data;
+  apps = data.apps;
+  snapshots.clear();
+  renderSettings();
+  refreshAll(false);
+}
+
+function flash(container, text, tone = "good") {
+  const el = h("p", { class: `note ${tone}` }, text);
+  container.prepend(el);
+  setTimeout(() => el.remove(), tone === "bad" ? 8000 : 3000);
+}
+
+function slugify(text) {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+function appForm(existing) {
+  const v = existing ?? { id: "", name: "", stack: "flutter", repository: "", workflowPaths: [], ios: null, android: null };
+  const input = (name, value, attrs = {}) => h("input", { name, value: value ?? "", ...attrs });
+  const row = (label, control, help) => h("label", { class: "form-row" }, h("span", { class: "label" }, label), control, help ? h("span", { class: "muted small" }, help) : null);
+  const form = h("form", { class: "app-form" },
+    h("div", { class: "form-grid" },
+      row("Name", input("name", v.name, { required: true, placeholder: "CrowdPop" })),
+      row("ID", input("id", v.id, { required: true, pattern: "[a-z0-9]+(-[a-z0-9]+)*", placeholder: "crowdpop", readonly: existing ? true : null }), existing ? "Fixed once created." : "Lowercase, used in the URL."),
+      row("Stack", input("stack", v.stack, { placeholder: "flutter, react-native, native" })),
+      row("GitHub repository", input("repository", v.repository, { required: true, pattern: "[A-Za-z0-9_.\\-]+/[A-Za-z0-9_.\\-]+", placeholder: "chrisgermon/CrowdPop" })),
+      row("iOS bundle ID", input("bundleId", v.ios?.bundleId, { placeholder: "com.crowdpop.app" }), "Leave empty if not on the App Store."),
+      row("Apple team ID", input("teamId", v.ios?.teamId ?? "BZ32Y7SLXF", { pattern: "[A-Z0-9]{10}" })),
+      row("Android package name", input("packageName", v.android?.packageName, { placeholder: "com.crowdpop.app" }), "Leave empty if not on Google Play."),
+    ),
+    row("Release workflow files", h("textarea", { name: "workflowPaths", rows: 3, placeholder: ".github/workflows/ios-release.yml" }, v.workflowPaths.join("\n")), "One per line. Leave empty to show every workflow in the repo."),
+    h("div", { class: "form-actions" },
+      h("button", { type: "submit", class: "primary" }, existing ? "Save app" : "Add app"),
+      h("button", { type: "button", onclick: () => { editing = null; renderSettings(); } }, "Cancel")),
+  );
+  const nameEl = form.elements.namedItem("name");
+  const idEl = form.elements.namedItem("id");
+  if (!existing) nameEl.addEventListener("input", () => { if (!idEl.dataset.touched) idEl.value = slugify(nameEl.value); });
+  idEl.addEventListener("input", () => { idEl.dataset.touched = "1"; });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const f = new FormData(form);
+    const get = (k) => String(f.get(k) ?? "").trim();
+    const app = {
+      id: get("id"), name: get("name"), stack: get("stack") || "native", repository: get("repository"),
+      workflowPaths: get("workflowPaths").split(/\n+/).map((x) => x.trim()).filter(Boolean),
+      ios: get("bundleId") ? { bundleId: get("bundleId"), teamId: get("teamId") } : null,
+      android: get("packageName") ? { packageName: get("packageName") } : null,
+    };
+    const list = settingsState.apps.filter((a) => a.id !== (existing?.id ?? app.id));
+    const next = existing ? settingsState.apps.map((a) => (a.id === existing.id ? app : a)) : [...list, app];
+    try {
+      const data = await sendJson("PUT", "/api/settings/apps", { apps: next });
+      editing = null;
+      await afterSettingsChange(data);
+      flash(view.querySelector(".panel"), existing ? `Saved ${app.name}.` : `Added ${app.name}.`);
+    } catch (e) {
+      flash(form, e.message, "bad");
+    }
+  });
+  return form;
+}
+
+function renderAppsPanel() {
+  const st = settingsState;
+  const remove = async (app) => {
+    if (st.apps.length === 1) return flash(view.querySelector(".panel"), "Keep at least one app.", "bad");
+    const btn = document.getElementById(`rm-${app.id}`);
+    if (btn.dataset.armed !== "1") { btn.dataset.armed = "1"; btn.textContent = "Click again to remove"; return; }
+    try {
+      await afterSettingsChange(await sendJson("PUT", "/api/settings/apps", { apps: st.apps.filter((a) => a.id !== app.id) }));
+    } catch (e) { flash(view.querySelector(".panel"), e.message, "bad"); }
+  };
+  return section("Apps",
+    h("p", { class: "muted" }, st.appsSource === "settings" ? "Saved on the dashboard's data volume." : "Coming from config/apps.json in the repo. Saving here keeps your own copy on the data volume."),
+    table(["App", "Repository", "iOS", "Android", "Workflows", ""], st.apps.map((a) => editing === a.id
+      ? h("tr", {}, h("td", { colspan: 6 }, appForm(a)))
+      : h("tr", {},
+        h("td", {}, h("strong", {}, a.name), h("div", { class: "muted small" }, `${a.id} · ${a.stack}`)),
+        h("td", {}, link(`https://github.com/${a.repository}`, a.repository)),
+        h("td", {}, a.ios ? a.ios.bundleId : h("span", { class: "muted" }, "none")),
+        h("td", {}, a.android ? a.android.packageName : h("span", { class: "muted" }, "none")),
+        h("td", { class: "small" }, a.workflowPaths.length ? a.workflowPaths.map((w) => h("div", {}, w.replace(".github/workflows/", ""))) : h("span", { class: "muted" }, "all")),
+        h("td", { class: "row-actions" },
+          h("button", { type: "button", onclick: () => { editing = a.id; renderSettings(); } }, "Edit"),
+          h("button", { type: "button", id: `rm-${a.id}`, class: "danger", onclick: () => remove(a) }, "Remove")),
+      ))),
+    editing === "__new__"
+      ? h("div", { class: "new-app" }, h("h3", {}, "New app"), appForm(null))
+      : h("div", { class: "form-actions" },
+        h("button", { type: "button", class: "primary", onclick: () => { editing = "__new__"; renderSettings(); } }, "Add app"),
+        st.appsSource === "settings" ? h("button", { type: "button", onclick: async () => {
+          try { await afterSettingsChange(await sendJson("DELETE", "/api/settings/apps")); } catch (e) { flash(view.querySelector(".panel"), e.message, "bad"); }
+        } }, "Reset to repo config") : null),
+  );
+}
+
+function renderSecretsPanel() {
+  const panel = section("API keys",
+    h("p", { class: "muted" }, "Keys are stored on the server only and never sent back to the browser. A key saved here overrides the same Coolify env var."),
+    h("div", { class: "secrets" }, settingsState.secrets.map((s) => {
+      const info = SECRET_INFO[s.key];
+      const field = info.multiline
+        ? h("textarea", { rows: 4, placeholder: s.set ? "Paste a new value to replace" : "Paste here", spellcheck: "false", autocomplete: "off" })
+        : h("input", { type: s.key.endsWith("_ID") ? "text" : "password", placeholder: s.set ? "Enter a new value to replace" : "Not set", autocomplete: "off", spellcheck: "false" });
+      const save = async () => {
+        if (!field.value.trim()) return flash(panel, `Enter a value for ${info.label}.`, "bad");
+        try { await afterSettingsChange(await sendJson("PUT", "/api/settings/secrets", { [s.key]: field.value })); flash(view.querySelectorAll(".panel")[1], `Saved ${info.label}.`); }
+        catch (e) { flash(panel, e.message, "bad"); }
+      };
+      const clear = async () => {
+        try { await afterSettingsChange(await sendJson("PUT", "/api/settings/secrets", { [s.key]: null })); }
+        catch (e) { flash(panel, e.message, "bad"); }
+      };
+      return h("div", { class: "secret" },
+        h("div", { class: "secret-head" },
+          h("strong", {}, info.label), " ",
+          s.set ? pill(`set · ${SOURCE_LABEL[s.source]}`, "good") : pill("not set", "warn"),
+          s.hint ? h("span", { class: "muted small mono" }, ` ${s.hint}`) : null),
+        h("div", { class: "muted small" }, info.help, " ", h("code", {}, s.key)),
+        field,
+        h("div", { class: "form-actions" },
+          h("button", { type: "button", class: "primary", onclick: save }, "Save"),
+          s.source === "settings" ? h("button", { type: "button", onclick: clear }, s.set ? "Remove saved value" : "Clear") : null),
+      );
+    })),
+  );
+  return panel;
+}
+
+function renderConnectionsPanel() {
+  const out = h("div", {});
+  const run = async () => {
+    out.replaceChildren(h("p", { class: "muted" }, "Testing…"));
+    const results = await Promise.all(apps.map((a) => loadSnapshot(a.id, true).catch((e) => ({ error: e.message, app: a }))));
+    out.replaceChildren(table(["App", "GitHub", "App Store", "Google Play"], results.map((snap) => snap.error
+      ? h("tr", {}, h("td", {}, snap.app.name), h("td", { colspan: 3 }, pill(snap.error, "bad")))
+      : h("tr", {}, h("td", {}, snap.app.name), ...[snap.sources.github, snap.sources.appStore, snap.sources.play].map((c) =>
+        h("td", {}, pill(CONN_LABEL[c.state], CONN_TONE[c.state]), h("div", { class: "muted small" }, c.detail)))))));
+  };
+  return section("Connection check", h("p", { class: "muted" }, "Calls each API for every app with the current keys."),
+    h("div", { class: "form-actions" }, h("button", { type: "button", class: "primary", onclick: run }, "Test connections")), out);
+}
+
+async function renderSettings() {
+  document.title = "Settings · Releases";
+  if (!settingsState) {
+    view.replaceChildren(empty("Loading settings…"));
+    try { settingsState = await getJson("/api/settings"); } catch (e) { view.replaceChildren(h("p", { class: "note bad" }, `Could not load settings: ${e.message}`)); return; }
+    if (!location.hash.startsWith("#/settings")) return;
+  }
+  view.replaceChildren(
+    h("section", { class: "intro" }, h("a", { href: "#/", class: "back" }, "← All apps"), h("h1", {}, "Settings"),
+      h("p", { class: "muted" }, "Apps on the dashboard and the API keys used to read GitHub, App Store Connect and Google Play.")),
+    renderAppsPanel(), renderSecretsPanel(), renderConnectionsPanel());
+}
+
 /* ---------- routing ---------- */
 
 function route() {
+  if (location.hash.startsWith("#/settings")) { if (!view.querySelector("form, textarea, input")) renderSettings(); return; }
+  editing = null;
   const m = /^#\/app\/([a-z0-9-]+)/.exec(location.hash);
   if (m) renderApp(m[1]); else renderOverview();
 }
@@ -239,7 +425,7 @@ async function refreshAll(fresh) {
 }
 
 document.getElementById("refresh").addEventListener("click", () => refreshAll(true));
-window.addEventListener("hashchange", route);
+window.addEventListener("hashchange", () => { if (location.hash.startsWith("#/settings")) settingsState = null; editing = null; view.replaceChildren(); route(); });
 
 try {
   ({ apps } = await getJson("/api/apps"));

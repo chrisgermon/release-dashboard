@@ -31,11 +31,24 @@ Each source that has no credentials shows as "not connected" and the rest still 
 | `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_PRIVATE_KEY` | App Store Connect API key. App Manager or Developer role. The key can be the `.p8` text, with `\n` for newlines, or base64 of the file. |
 | `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` | Service account JSON (raw or base64). Invite the account in Play Console > Users and permissions with "View app information" and "View releases" (or release manager). |
 | `APPS_CONFIG` | Optional path to an apps file, or the JSON itself. Lets you add apps from Coolify without a commit. |
+| `DATA_DIR` | Where the Settings page saves `settings.json`. Default `data`, and `/app/data` in the Docker image. |
 | `CACHE_TTL_SECONDS` | Snapshot cache per app. Default 120. The Refresh button bypasses it. |
 
 The same App Store Connect key and Play service account used by fastlane (`app_store_connect_api_key`, `json_key_data`) work here.
 
-## Adding an app
+## Settings page
+
+Open **Settings** in the top bar to:
+
+- add, edit and remove apps
+- paste in the GitHub token, App Store Connect key and Play service account JSON
+- run a connection check against every API for every app
+
+Settings are saved to `$DATA_DIR/settings.json` (mode 600, `/app/data` in Docker, so mount a persistent volume there). Keys saved there override the same env vars, and the API never returns their values, only whether they are set and a short hint. Until apps are saved from the page, the list comes from `config/apps.json` (or `APPS_CONFIG`). "Reset to repo config" goes back to that file.
+
+Writes need the `X-Requested-With: release-dashboard` header, so a cross-site form can't use the browser's saved login.
+
+## Adding an app in the repo
 
 ```json
 {
@@ -53,7 +66,7 @@ Leave out `ios` or `android` for single-store apps. Leave `workflowPaths` empty 
 
 ## Safety
 
-- Read only. The server accepts GET only.
+- Read only towards the stores. The only writes are to the dashboard's own settings file.
 - Play tracks are read through a temporary edit that is always deleted. The dashboard never calls `edits:commit`.
 - Upstream tokens never reach the browser. All API calls happen server side.
 
@@ -62,6 +75,7 @@ Leave out `ios` or `android` for single-store apps. Leave `workflowPaths` empty 
 - `GET /api/health` (no login) returns `{ "ok": true }`
 - `GET /api/apps` lists configured apps
 - `GET /api/apps/:id[?refresh=1]` returns one snapshot
+- `GET /api/settings`, `PUT /api/settings/apps`, `DELETE /api/settings/apps`, `PUT /api/settings/secrets` back the Settings page
 
 ## Deploy
 

@@ -8,7 +8,7 @@ const app: AppConfig = { id: "a", name: "A", stack: "x", repository: "o/r", work
 
 test("server enforces login except health and serves snapshots", async () => {
   const { server, port } = await startServer(
-    { apps: [app], loadSnapshot: async () => ({ app: { ...app, repositoryUrl: "" } }) as unknown as AppSnapshot, auth: { user: "u", password: "p" } },
+    { apps: () => [app], loadSnapshot: async () => ({ app: { ...app, repositoryUrl: "" } }) as unknown as AppSnapshot, auth: { user: "u", password: "p" } },
     0,
   );
   const base = `http://127.0.0.1:${port}`;

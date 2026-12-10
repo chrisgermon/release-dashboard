@@ -9,11 +9,12 @@ export type Sources = {
   play: (app: AppConfig) => ReturnType<typeof loadPlay>;
 };
 
-export function liveSources(env: NodeJS.ProcessEnv = process.env): Sources {
+/** getEnv is read on every call so keys saved in Settings apply without a restart. */
+export function liveSources(getEnv: () => NodeJS.ProcessEnv = () => process.env): Sources {
   return {
-    github: (app) => loadGithub(app, env.GITHUB_TOKEN?.trim() || undefined),
-    appStore: (app) => loadAppStore(app, ascEnv(env)),
-    play: (app) => loadPlay(app, env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON?.trim() || undefined),
+    github: (app) => loadGithub(app, getEnv().GITHUB_TOKEN?.trim() || undefined),
+    appStore: (app) => loadAppStore(app, ascEnv(getEnv())),
+    play: (app) => loadPlay(app, getEnv().GOOGLE_PLAY_SERVICE_ACCOUNT_JSON?.trim() || undefined),
   };
 }
 
@@ -35,7 +36,7 @@ export async function buildSnapshot(app: AppConfig, sources: Sources): Promise<A
 /** Caches snapshots per app and collapses concurrent requests. */
 export function cachedLoader(load: (app: AppConfig) => Promise<AppSnapshot>, ttlMs: number) {
   const cache = new Map<string, { at: number; value: Promise<AppSnapshot> }>();
-  return (app: AppConfig, fresh = false): Promise<AppSnapshot> => {
+  const get = (app: AppConfig, fresh = false): Promise<AppSnapshot> => {
     const hit = cache.get(app.id);
     if (!fresh && hit && Date.now() - hit.at < ttlMs) return hit.value;
     const value = load(app);
@@ -43,4 +44,5 @@ export function cachedLoader(load: (app: AppConfig) => Promise<AppSnapshot>, ttl
     value.catch(() => cache.delete(app.id));
     return value;
   };
+  return Object.assign(get, { clear: () => cache.clear() });
 }

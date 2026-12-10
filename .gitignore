@@ -9,3 +9,4 @@ service-account*.json
 *-service-account.json
 .DS_Store
 *.log
+data/

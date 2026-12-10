@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { loadApps } from "./config.ts";
 import { startServer } from "./server.ts";
 import { buildSnapshot, cachedLoader, liveSources } from "./snapshot.ts";
+import { SettingsStore } from "./store.ts";
 
 // Load a local .env if present. Real environment values win.
 try {
@@ -14,8 +15,10 @@ try {
   /* no .env */
 }
 
-const apps = await loadApps(process.env.APPS_CONFIG);
-const sources = liveSources();
+const fileApps = await loadApps(process.env.APPS_CONFIG);
+const store = new SettingsStore(process.env.DATA_DIR?.trim() || "data", fileApps);
+await store.load();
+const sources = liveSources(() => store.mergedEnv());
 const ttl = Number(process.env.CACHE_TTL_SECONDS ?? 120);
 const load = cachedLoader((app) => buildSnapshot(app, sources), (Number.isFinite(ttl) && ttl >= 0 ? ttl : 120) * 1000);
 
@@ -27,5 +30,10 @@ if (!password && process.env.NODE_ENV === "production") {
 const auth = password ? { user: process.env.DASHBOARD_USER?.trim() || "admin", password } : null;
 
 const port = Number(process.env.PORT ?? 3000);
-const { port: bound } = await startServer({ apps, loadSnapshot: load, auth }, Number.isInteger(port) && port > 0 ? port : 3000);
-console.log(`release dashboard on :${bound}, apps: ${apps.map((a) => a.id).join(", ")}, login ${auth ? "on" : "off"}`);
+const { port: bound } = await startServer(
+  { apps: () => store.apps(), loadSnapshot: load, auth, settings: store, onSettingsChange: () => load.clear() },
+  Number.isInteger(port) && port > 0 ? port : 3000,
+);
+console.log(
+  `release dashboard on :${bound}, apps (${store.appsSource()}): ${store.apps().map((a) => a.id).join(", ")}, settings ${store.file}, login ${auth ? "on" : "off"}`,
+);
