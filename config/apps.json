@@ -1,0 +1,16 @@
+{
+  "apps": [
+    {
+      "id": "crowdpop",
+      "name": "CrowdPop",
+      "stack": "flutter",
+      "repository": "chrisgermon/CrowdPop",
+      "workflowPaths": [
+        ".github/workflows/ios-release.yml",
+        ".github/workflows/android-release.yml"
+      ],
+      "ios": { "bundleId": "com.crowdpop.app", "teamId": "BZ32Y7SLXF" },
+      "android": { "packageName": "com.crowdpop.app" }
+    }
+  ]
+}

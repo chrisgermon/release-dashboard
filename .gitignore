@@ -1,0 +1,11 @@
+node_modules/
+.env
+.env.*
+!.env.example
+*.p8
+*.pem
+*.p12
+service-account*.json
+*-service-account.json
+.DS_Store
+*.log

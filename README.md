@@ -1,0 +1,68 @@
+# Release dashboard
+
+A read-only desk for mobile releases across every app. For each app in [`config/apps.json`](config/apps.json) it shows:
+
+1. **Builds**: GitHub Actions runs of the release workflows (the fastlane lanes), with per-job status
+2. **TestFlight**: recent builds with processing, internal and external beta state, plus beta groups
+3. **Google Play tracks**: production, beta, alpha and internal releases with rollout percentage and release notes
+4. **Store review**: App Store version state and review submissions, Play release state per track
+5. **Store listings**: App Store and Play listing metadata per locale
+
+The model follows [Tramline](https://github.com/tramlinehq/tramline): an app, the builds produced for it, the distribution tracks they land on, the store review state, and the listing metadata that ships beside the binary. No Tramline code is used.
+
+## Run locally
+
+Node 22.18 or newer runs the TypeScript directly. There are no runtime dependencies.
+
+```bash
+cp .env.example .env   # fill in what you have
+npm start              # http://localhost:3000
+npm install && npm test && npm run typecheck
+```
+
+Each source that has no credentials shows as "not connected" and the rest still work.
+
+## Environment
+
+| Variable | Used for |
+| --- | --- |
+| `DASHBOARD_USER`, `DASHBOARD_PASSWORD` | HTTP basic auth. The password is required when `NODE_ENV=production` (set in the Docker image). |
+| `GITHUB_TOKEN` | Fine-grained PAT with **Actions: Read** (and Metadata) on each app repo. |
+| `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_PRIVATE_KEY` | App Store Connect API key. App Manager or Developer role. The key can be the `.p8` text, with `\n` for newlines, or base64 of the file. |
+| `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` | Service account JSON (raw or base64). Invite the account in Play Console > Users and permissions with "View app information" and "View releases" (or release manager). |
+| `APPS_CONFIG` | Optional path to an apps file, or the JSON itself. Lets you add apps from Coolify without a commit. |
+| `CACHE_TTL_SECONDS` | Snapshot cache per app. Default 120. The Refresh button bypasses it. |
+
+The same App Store Connect key and Play service account used by fastlane (`app_store_connect_api_key`, `json_key_data`) work here.
+
+## Adding an app
+
+```json
+{
+  "id": "crowdpop",
+  "name": "CrowdPop",
+  "stack": "flutter",
+  "repository": "chrisgermon/CrowdPop",
+  "workflowPaths": [".github/workflows/ios-release.yml", ".github/workflows/android-release.yml"],
+  "ios": { "bundleId": "com.crowdpop.app", "teamId": "BZ32Y7SLXF" },
+  "android": { "packageName": "com.crowdpop.app" }
+}
+```
+
+Leave out `ios` or `android` for single-store apps. Leave `workflowPaths` empty to show every workflow in the repo.
+
+## Safety
+
+- Read only. The server accepts GET only.
+- Play tracks are read through a temporary edit that is always deleted. The dashboard never calls `edits:commit`.
+- Upstream tokens never reach the browser. All API calls happen server side.
+
+## API
+
+- `GET /api/health` (no login) returns `{ "ok": true }`
+- `GET /api/apps` lists configured apps
+- `GET /api/apps/:id[?refresh=1]` returns one snapshot
+
+## Deploy
+
+The `Dockerfile` builds a small `node:22-alpine` image on port 3000. On Coolify use the Dockerfile build pack and set the variables above.

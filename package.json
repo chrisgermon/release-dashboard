@@ -1,0 +1,18 @@
+{
+  "name": "release-dashboard",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Read-only dashboard for mobile app builds, TestFlight and Play tracks, store review status and listings.",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "start": "node src/main.ts",
+    "dev": "node --watch src/main.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}

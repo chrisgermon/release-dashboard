@@ -1,0 +1,9 @@
+node_modules
+.git
+.env
+.env.*
+*.p8
+*.p12
+*.pem
+*service-account*.json
+test
