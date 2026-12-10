@@ -75,3 +75,28 @@ test("settings API never returns secret values and requires the write header", a
     server.close();
   }
 });
+
+test("per-team App Store keys override the default and never leak", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "rd-"));
+  const ios = (teamId: string, id: string): AppConfig => ({ ...fileApp, id, name: id, ios: { bundleId: `com.${id}`, teamId } });
+  const store = new SettingsStore(dir, [ios("BZ32Y7SLXF", "crowdpop"), ios("KVVVFZAQH7", "vrg")], {
+    APP_STORE_CONNECT_KEY_ID: "DEFAULT001",
+    APP_STORE_CONNECT_PRIVATE_KEY: "default-pem",
+    APP_STORE_CONNECT_ISSUER_ID: "11111111-1111-1111-1111-111111111111",
+  });
+  await store.load();
+  assert.equal(store.ascKeyStatus().find((t) => t.teamId === "KVVVFZAQH7")?.source, "default");
+
+  await store.setAscKey({ teamId: "KVVVFZAQH7", keyId: "KFVTKV7TDL", privateKey: "vrg-pem-secret", issuerId: "22222222-2222-2222-2222-222222222222" });
+  assert.equal(store.ascKeyFor("KVVVFZAQH7").keyId, "KFVTKV7TDL");
+  assert.equal(store.ascKeyFor("BZ32Y7SLXF").keyId, "DEFAULT001");
+  assert.doesNotMatch(JSON.stringify(store.ascKeyStatus()), /pem-secret/);
+
+  // Updating without a new .p8 keeps the stored one.
+  await store.setAscKey({ teamId: "KVVVFZAQH7", keyId: "KFVTKV7TDL", issuerId: "33333333-3333-3333-3333-333333333333" });
+  assert.equal(store.ascKeyFor("KVVVFZAQH7").privateKey, "vrg-pem-secret");
+
+  await assert.rejects(store.setAscKey({ teamId: "bad", keyId: "X", privateKey: "y" }), /team id/);
+  await store.setAscKey({ teamId: "KVVVFZAQH7", clear: true });
+  assert.equal(store.ascKeyFor("KVVVFZAQH7").keyId, "DEFAULT001");
+});

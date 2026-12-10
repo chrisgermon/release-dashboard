@@ -42,6 +42,7 @@ Open **Settings** in the top bar to:
 
 - add, edit and remove apps
 - paste in the GitHub token, App Store Connect key and Play service account JSON
+- set an App Store Connect key per Apple team (apps pick the key by `ios.teamId`; teams without one use the default key)
 - run a connection check against every API for every app
 
 Settings are saved to `$DATA_DIR/settings.json` (mode 600, `/app/data` in Docker, so mount a persistent volume there). Keys saved there override the same env vars, and the API never returns their values, only whether they are set and a short hint. Until apps are saved from the page, the list comes from `config/apps.json` (or `APPS_CONFIG`). "Reset to repo config" goes back to that file.

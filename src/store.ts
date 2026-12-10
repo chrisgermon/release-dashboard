@@ -17,7 +17,23 @@ export type SecretKey = (typeof SECRET_KEYS)[number];
 /** Values that are identifiers, not secrets, and can be shown in full. */
 const PLAIN: ReadonlySet<string> = new Set(["APP_STORE_CONNECT_ISSUER_ID", "APP_STORE_CONNECT_KEY_ID"]);
 
-type SettingsFile = { apps?: AppConfig[]; secrets?: Partial<Record<SecretKey, string>> };
+export type AscKey = { issuerId?: string; keyId: string; privateKey: string };
+type SettingsFile = {
+  apps?: AppConfig[];
+  secrets?: Partial<Record<SecretKey, string>>;
+  /** App Store Connect keys per Apple team id. Apps without one use the default key. */
+  ascKeys?: Record<string, AscKey>;
+};
+
+export type AscKeyStatus = {
+  teamId: string;
+  apps: string[];
+  source: "team" | "default" | null;
+  keyId: string | null;
+  issuerId: string | null;
+};
+
+const TEAM = /^[A-Z0-9]{10}$/;
 
 export type SecretStatus = { key: SecretKey; set: boolean; source: "settings" | "env" | null; hint: string | null };
 
@@ -39,6 +55,7 @@ export class SettingsStore {
       this.data = {
         apps: parsed.apps ? parseApps({ apps: parsed.apps }) : undefined,
         secrets: parsed.secrets ?? {},
+        ascKeys: parsed.ascKeys ?? {},
       };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error(`Could not read ${this.file}:`, error);
@@ -95,6 +112,57 @@ export class SettingsStore {
     }
     this.data.secrets = secrets;
     await this.save();
+  }
+
+  /** Key for an Apple team: the team's own key, else the default APP_STORE_CONNECT_* values. */
+  ascKeyFor(teamId: string | undefined): { issuerId?: string; keyId?: string; privateKey?: string } {
+    const own = teamId ? this.data.ascKeys?.[teamId] : undefined;
+    if (own) return { issuerId: own.issuerId || undefined, keyId: own.keyId, privateKey: own.privateKey };
+    return {
+      issuerId: this.secret("APP_STORE_CONNECT_ISSUER_ID"),
+      keyId: this.secret("APP_STORE_CONNECT_KEY_ID"),
+      privateKey: this.secret("APP_STORE_CONNECT_PRIVATE_KEY"),
+    };
+  }
+
+  async setAscKey(input: unknown): Promise<void> {
+    const body = input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : null;
+    const teamId = typeof body?.teamId === "string" ? body.teamId.trim() : "";
+    if (!TEAM.test(teamId)) throw new Error("teamId must be a 10 character Apple team id");
+    const keys = { ...(this.data.ascKeys ?? {}) };
+    if (body?.clear === true) {
+      delete keys[teamId];
+    } else {
+      const str = (k: string) => (typeof body?.[k] === "string" ? (body[k] as string).trim() : "");
+      const existing = keys[teamId];
+      const keyId = str("keyId") || existing?.keyId || "";
+      const privateKey = str("privateKey") || existing?.privateKey || "";
+      const issuerId = str("issuerId") || existing?.issuerId || "";
+      if (!/^[A-Z0-9]{10}$/.test(keyId)) throw new Error("keyId must be the 10 character key id");
+      if (!privateKey) throw new Error("Paste the .p8 key");
+      if (issuerId && !/^[0-9a-f-]{36}$/i.test(issuerId)) throw new Error("issuerId must be a UUID");
+      keys[teamId] = { issuerId: issuerId || undefined, keyId, privateKey };
+    }
+    this.data.ascKeys = keys;
+    await this.save();
+  }
+
+  ascKeyStatus(): AscKeyStatus[] {
+    const teams = new Map<string, string[]>();
+    for (const app of this.apps()) if (app.ios) teams.set(app.ios.teamId, [...(teams.get(app.ios.teamId) ?? []), app.name]);
+    for (const teamId of Object.keys(this.data.ascKeys ?? {})) if (!teams.has(teamId)) teams.set(teamId, []);
+    return [...teams.entries()].map(([teamId, apps]) => {
+      const own = this.data.ascKeys?.[teamId];
+      const def = this.ascKeyFor(undefined);
+      const usable = own ?? (def.keyId && def.privateKey ? def : null);
+      return {
+        teamId,
+        apps,
+        source: own ? "team" : usable ? "default" : null,
+        keyId: usable?.keyId ?? null,
+        issuerId: usable?.issuerId ?? null,
+      };
+    });
   }
 
   secretStatus(): SecretStatus[] {
